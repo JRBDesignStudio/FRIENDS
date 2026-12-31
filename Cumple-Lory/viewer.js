@@ -11,6 +11,8 @@
   let gl,program,buffer,baseTex,atlasTex,lookupTextures={},lookupData={},atlasSize,cols,capacity;
   let residents=new Map(),pending=new Map(),failed=new Set(),wanted=[],wantedSet=new Set(),generation=0,serial=0;
   let renderQueued=false,updateTimer=0,toastTimer=0,immersive=false,localURL=null;
+  let motionEnabled=false,motionPending=false,motionReading=null,motionAnchor=null;
+  let motionTimeout=0,motionSettle=0,lastMotionTile=0,lastMotionRender=0;
   const MAX_REQUESTS=6;
   const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
   const lonWrap=x=>((x+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
@@ -122,7 +124,7 @@
   }
   function drawCPU(){
     if(!cpuBase||!baseReady)return;
-    const moving=canvas.classList.contains("dragging");
+    const moving=canvas.classList.contains("dragging")||canvas.classList.contains("motion-moving");
     const a=aspect(),dpr=Math.min(window.devicePixelRatio||1,1.5);
     const maxPixels=moving?350000:1450000;
     const scale=Math.min(dpr,Math.sqrt(maxPixels/Math.max(1,canvas.clientWidth*canvas.clientHeight)));
@@ -287,9 +289,9 @@
   }
   function resetView(){
     yaw=lonWrap((source.initialYaw||0)*DEG);pitch=clamp((source.initialPitch??-3.1513)*DEG,-Math.PI/2+.012,Math.PI/2-.012);fov=Math.min(82*DEG,2*Math.atan(Math.tan((source.initialHorizontalFov||94)*DEG/2)/aspect()));fov=clamp(fov,16*DEG,100*DEG);
-    requestDraw();scheduleTiles();
+    motionReanchor();requestDraw();scheduleTiles();
   }
-  function changeView(dy,dp){yaw=lonWrap(yaw+dy);pitch=clamp(pitch+dp,-Math.PI/2+.012,Math.PI/2-.012);requestDraw();scheduleTiles();}
+  function changeView(dy,dp){yaw=lonWrap(yaw+dy);pitch=clamp(pitch+dp,-Math.PI/2+.012,Math.PI/2-.012);motionReanchor();requestDraw();scheduleTiles();}
   function zoom(factor){fov=clamp(fov*factor,16*DEG,100*DEG);requestDraw();scheduleTiles();dismissHint();}
   function dismissHint(){$("hint").classList.add("hide");}
   function toast(message){clearTimeout(toastTimer);$("toast").textContent=message;$("toast").hidden=false;toastTimer=pause(()=>$("toast").hidden=true,4200);}
@@ -315,7 +317,7 @@
         if(p.has("pitch")&&Number.isFinite(pv))pitch=clamp(pv*DEG,-Math.PI/2+.012,Math.PI/2-.012);
         if(p.has("fov")&&Number.isFinite(fv))fov=clamp(fv*DEG,16*DEG,100*DEG);
       }
-      requestDraw();updateWanted();status();
+      motionReanchor();requestDraw();updateWanted();status();
     }catch(e){console.error(e);$("loading").hidden=true;$("error").hidden=false;}
   }
   function returnPanorama(){
@@ -325,22 +327,109 @@
     else resetView();
   }
   // Input: mouse, trackpad, touch, keyboard.
-  const pointers=new Map();let lastDistance=0;
+  const pointers=new Map();let lastDistance=0,tapCandidate=null;
+  // The phone's rear-facing normal determines where to look. Using Z-X'-Y''
+  // rather than raw Euler deltas also works when the phone is held sideways.
+  function motionDirection(e){
+    if(![e.alpha,e.beta,e.gamma].every(Number.isFinite))return null;
+    const a=e.alpha*DEG,b=e.beta*DEG,g=e.gamma*DEG;
+    const x=-Math.cos(a)*Math.sin(g)-Math.sin(a)*Math.sin(b)*Math.cos(g);
+    const y=-Math.sin(a)*Math.sin(g)+Math.cos(a)*Math.sin(b)*Math.cos(g);
+    const z=-Math.cos(b)*Math.cos(g),h=Math.hypot(x,y);
+    return {yaw:h>.035?Math.atan2(x,y):null,pitch:Math.atan2(z,h)};
+  }
+  function motionReanchor(){
+    if(motionEnabled&&motionReading)motionAnchor={sensorYaw:motionReading.yaw,sensorPitch:motionReading.pitch,yaw,pitch};
+  }
+  function motionEvent(e){
+    if(!motionEnabled||document.hidden)return;
+    const r=motionDirection(e);if(!r)return;
+    const first=!motionReading;
+    if(r.yaw===null&&motionReading)r.yaw=motionReading.yaw;
+    motionReading=r;
+    if(first){
+      clearTimeout(motionTimeout);motionReanchor();
+      toast("Motion on — move your phone to look around.");
+      return;
+    }
+    if(!motionAnchor||pointers.size){motionReanchor();return;}
+    if(motionAnchor.sensorYaw===null&&r.yaw!==null){
+      motionAnchor.sensorYaw=r.yaw;motionAnchor.yaw=yaw;
+    }
+    const nextYaw=r.yaw===null||motionAnchor.sensorYaw===null?yaw:lonWrap(motionAnchor.yaw+lonWrap(r.yaw-motionAnchor.sensorYaw));
+    const nextPitch=clamp(motionAnchor.pitch+r.pitch-motionAnchor.sensorPitch,-Math.PI/2+.012,Math.PI/2-.012);
+    // Filter tiny sensor jitter; throttle software drawing and detail requests.
+    if(Math.abs(lonWrap(nextYaw-yaw))<.0014&&Math.abs(nextPitch-pitch)<.0014)return;
+    const now=performance.now();
+    if(cpu&&now-lastMotionRender<33)return;
+    yaw=nextYaw;pitch=nextPitch;lastMotionRender=now;
+    if(cpu)canvas.classList.add("motion-moving");
+    clearTimeout(motionSettle);
+    motionSettle=pause(()=>{canvas.classList.remove("motion-moving");requestDraw();scheduleTiles();},160);
+    requestDraw();
+    if(now-lastMotionTile>=125){lastMotionTile=now;clearTimeout(updateTimer);updateWanted();}
+    else scheduleTiles();
+  }
+  function motionButtonState(){
+    const button=$("motion"),label=motionEnabled?"Disable phone motion":"Enable phone motion";
+    button.setAttribute("aria-pressed",String(motionEnabled));button.setAttribute("aria-busy",String(motionPending));
+    button.title=label;button.setAttribute("aria-label",label);
+  }
+  function stopMotion(message){
+    motionEnabled=false;motionReading=null;motionAnchor=null;
+    clearTimeout(motionTimeout);clearTimeout(motionSettle);window.removeEventListener("deviceorientation",motionEvent);
+    canvas.classList.remove("motion-moving");motionButtonState();requestDraw();scheduleTiles();
+    if(message)toast(message);
+  }
+  async function toggleMotion(){
+    if(motionPending)return;
+    if(motionEnabled){stopMotion("Motion off — drag to look around.");return;}
+    if(!window.isSecureContext){toast("Phone motion requires HTTPS.");return;}
+    if(!window.DeviceOrientationEvent){toast("Phone motion is not supported on this device.");return;}
+    motionPending=true;motionButtonState();dismissHint();
+    try{
+      if(typeof window.DeviceOrientationEvent.requestPermission==="function"){
+        if(await window.DeviceOrientationEvent.requestPermission()!=="granted"){
+          toast("Motion permission was not granted. You can still drag.");return;
+        }
+      }
+      motionEnabled=true;motionReading=null;motionAnchor=null;lastMotionRender=0;lastMotionTile=0;
+      window.addEventListener("deviceorientation",motionEvent);
+      toast("Waiting for phone motion…");
+      motionTimeout=pause(()=>{if(motionEnabled&&!motionReading)stopMotion("No motion data. Try Safari or Chrome on your phone.");},4500);
+    }catch(e){stopMotion("Phone motion is unavailable. You can still drag.");}
+    finally{motionPending=false;motionButtonState();}
+  }
+  $("motion").hidden=!(window.DeviceOrientationEvent&&(navigator.maxTouchPoints>0||matchMedia("(pointer:coarse)").matches));
+  $("motion").addEventListener("click",toggleMotion);
+  // Resume without jumping if the sensor reference changes in the background.
+  document.addEventListener("visibilitychange",()=>{
+    if(!document.hidden&&motionEnabled){motionReading=null;motionAnchor=null;clearTimeout(motionTimeout);motionTimeout=pause(()=>{if(motionEnabled&&!motionReading)stopMotion("No motion data. You can still drag.");},4500);}
+  });
   function distance(){const p=[...pointers.values()];return p.length>1?Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y):0;}
   canvas.addEventListener("pointerdown",e=>{
     if(e.pointerType==="mouse"&&e.button!==0)return;
     e.preventDefault();canvas.focus({preventScroll:true});
+    tapCandidate=pointers.size===0?{id:e.pointerId,x:e.clientX,y:e.clientY,time:performance.now()}:null;
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     try{canvas.setPointerCapture(e.pointerId);}catch{}
     lastDistance=distance();canvas.classList.add("dragging");dismissHint();
   });
   canvas.addEventListener("pointermove",e=>{
     if(!pointers.has(e.pointerId))return;
+    if(tapCandidate&&Math.hypot(e.clientX-tapCandidate.x,e.clientY-tapCandidate.y)>9)tapCandidate=null;
     const old=pointers.get(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pointers.size===1){const s=fov/Math.max(200,canvas.clientHeight);changeView(-(e.clientX-old.x)*s,(e.clientY-old.y)*s);}
     else{const d=distance();if(lastDistance&&d>0)zoom(lastDistance/d);lastDistance=d;}
   });
-  function endPointer(e){pointers.delete(e.pointerId);lastDistance=distance();if(!pointers.size){canvas.classList.remove("dragging");requestDraw();}}
+  function endPointer(e){
+    if(!pointers.has(e.pointerId))return;
+    const tap=e.type==="pointerup"&&pointers.size===1&&tapCandidate&&tapCandidate.id===e.pointerId&&
+      Math.hypot(e.clientX-tapCandidate.x,e.clientY-tapCandidate.y)<=9&&performance.now()-tapCandidate.time<550;
+    tapCandidate=null;pointers.delete(e.pointerId);lastDistance=distance();
+    if(!pointers.size){canvas.classList.remove("dragging");motionReanchor();requestDraw();}
+    if(tap&&imageOnlyActive())exitImageOnly();
+  }
   canvas.addEventListener("pointerup",endPointer);canvas.addEventListener("pointercancel",endPointer);canvas.addEventListener("lostpointercapture",endPointer);
   canvas.addEventListener("wheel",e=>{e.preventDefault();zoom(Math.exp(e.deltaY*(e.deltaMode===1?.03:.0015)));},{passive:false});
   canvas.addEventListener("dblclick",()=>zoom(.75));
@@ -359,21 +448,44 @@
   $("reset").addEventListener("click",()=>{resetView();dismissHint();});
   $("dismissHint").addEventListener("click",dismissHint);
   $("detail").addEventListener("click",()=>{forceHigh=!forceHigh;$("detail").setAttribute("aria-pressed",String(forceHigh));updateWanted();toast(forceHigh?"Maximum detail prioritized":"Adaptive detail enabled");});
+  function nativeFullscreen(){return document.fullscreenElement===shell;}
+  function imageOnlyActive(){return nativeFullscreen()||immersive;}
   function fullscreenState(){
-    const active=!!document.fullscreenElement||immersive;
-    $("fullscreen").setAttribute("aria-label",active?"Exit fullscreen":"Fullscreen");
-    $("fullscreen").title=active?"Exit fullscreen":"Fullscreen";
+    const active=imageOnlyActive();
+    shell.classList.toggle("image-only",active);
+    document.body.classList.toggle("immersive",immersive);
+    $("fullscreen").setAttribute("aria-label",active?"Exit fullscreen":"Fullscreen — tap image or press Escape to exit");
+    $("fullscreen").title=active?"Exit fullscreen":"Fullscreen — tap image or press Escape to exit";
     $("fullscreenIcon").innerHTML=active?'<path d="M9 4v5H4m11-5v5h5M4 15h5v5m11-5h-5v5"/>':'<path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/>';
+    canvas.setAttribute("aria-label",active?"Image-only panorama. Drag to rotate, pinch or scroll to zoom. Tap or press Escape to exit.":"Spherical panorama. Drag to rotate and scroll or pinch to zoom. Use arrow keys to rotate.");
     rectResize();
   }
+  async function exitImageOnly(){
+    if(immersive){immersive=false;fullscreenState();}
+    if(nativeFullscreen()){
+      try{await document.exitFullscreen();}catch(e){return;}
+    }
+    fullscreenState();
+  }
   $("fullscreen").addEventListener("click",async()=>{
-    dismissHint();
-    if(document.fullscreenElement){await document.exitFullscreen();return;}
-    if(immersive){immersive=false;document.body.classList.remove("immersive");fullscreenState();return;}
-    try{if(shell.requestFullscreen&&document.fullscreenEnabled){await shell.requestFullscreen();return;}}catch{}
-    immersive=true;document.body.classList.add("immersive");fullscreenState();
+    if(imageOnlyActive()){await exitImageOnly();return;}
+    if(!baseReady){toast("Wait for the panorama to finish loading.");return;}
+    dismissHint();$("toast").hidden=true;
+    if(dialog.open)dialog.close();
+    // iPhone browsers may not support element fullscreen. Hide the viewer UI
+    // there too, while leaving the browser's own controls to the browser.
+    try{
+      if(shell.requestFullscreen&&document.fullscreenEnabled!==false){
+        await shell.requestFullscreen();
+        if(nativeFullscreen()){fullscreenState();canvas.focus({preventScroll:true});return;}
+      }
+    }catch{}
+    immersive=true;fullscreenState();canvas.focus({preventScroll:true});
   });
   document.addEventListener("fullscreenchange",fullscreenState);
+  document.addEventListener("keydown",e=>{
+    if(e.key==="Escape"&&imageOnlyActive())exitImageOnly();
+  });
   $("home").addEventListener("click",e=>{e.preventDefault();returnPanorama();});
   $("open").addEventListener("click",()=>$("fileInput").click());
   $("fileInput").addEventListener("change",async e=>{

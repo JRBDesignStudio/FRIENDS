@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#111619"><meta name="robots" content="noindex,nofollow,noarchive">
 <title>JRB 360° Viewer — Cumple de Lory</title>
 <meta name="description" content="Experience an immersive 360-degree photograph. Drag to look around, zoom to reveal more detail.">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=1.1">
 </head>
 <body>
 <div class="viewer-shell" id="shell">
@@ -29,7 +29,7 @@
       <p class="photo-kind"><span class="live-dot"></span><span id="kind">360° PHOTO</span></p>
       <h1 id="photoTitle">Cumple de Lory</h1>
       <p class="photo-meta" id="photoMeta">Tijuana's · December 29, 2026</p>
-      <div class="detail-meta"><span id="resolution">11,904 × 5,952</span><span class="separator"></span><span id="detailStatus">Loading image…</span></div>
+      <div class="detail-meta" hidden><span id="resolution">11,904 × 5,952</span><span class="separator"></span><span id="detailStatus">Loading image…</span></div>
     </section>
     <nav class="controls glass" aria-label="Panorama controls">
       <button class="control" id="zoomOut" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
@@ -38,7 +38,8 @@
       <button class="control" id="reset" title="Reset view" aria-label="Reset view"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 1 2.3 5.7M4 5v7h7"/></svg></button>
       <button class="control" id="detail" title="Toggle maximum detail" aria-label="Toggle maximum detail" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 7h5v10H4Zm11 0h5v10h-5ZM9 12h6"/></svg><span class="hd-label">HD</span></button>
       <span class="divider"></span>
-      <button class="control" id="fullscreen" title="Fullscreen" aria-label="Fullscreen"><svg id="fullscreenIcon" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></svg></button>
+      <button class="control" id="motion" title="Enable phone motion" aria-label="Enable phone motion" aria-pressed="false" hidden><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="18" rx="1.8"/><path d="M11 18h2M4 8a8 8 0 0 0 0 8m-2-2 2 2 2-2m14-6a8 8 0 0 1 0 8m-2-6 2-2 2 2"/></svg></button>
+      <button class="control" id="fullscreen" title="Fullscreen — tap image or press Escape to exit" aria-label="Fullscreen — tap image or press Escape to exit"><svg id="fullscreenIcon" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></svg></button>
     </nav>
     <div class="orientation glass" aria-label="Viewing direction">
       <div class="compass"><svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="18" class="ring"/><path d="M24 4v4m0 32v4M4 24h4m32 0h4" class="ticks"/><path id="needle" d="M24 11l6 13-6 13-6-13Z" class="needle"/></svg></div><span id="heading">0°</span>
@@ -49,6 +50,6 @@
   <input id="fileInput" type="file" accept="image/jpeg,image/png,image/webp,image/jpg" hidden>
 </div>
 <script src="panorama.js" defer></script>
-<script src="viewer.js" defer></script>
+<script src="viewer.js?v=1.1" defer></script>
 </body>
 </html>
